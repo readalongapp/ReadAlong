@@ -66,6 +66,16 @@ class SentenceTimingTest {
         val text = "Dr. Lee paid 3.50. “Is it ready?” Yes!\nAnother line."
         assertEquals(listOf("Dr. Lee paid 3.50.", "“Is it ready?”", "Yes!", "Another line."), sentenceRanges(text).map { text.substring(it) })
     }
+    @Test fun cjkSentencePunctuationRetainsSentenceBoundaries() {
+        val text = "今天天气很好。你去哪里？我去公园！他说：“走吧。”然后离开了。"
+        assertEquals(listOf("今天天气很好。", "你去哪里？", "我去公园！", "他说：“走吧。”", "然后离开了。"),
+            sentenceRanges(text).map { text.substring(it) })
+    }
+    @Test fun cjkSentencePunctuationWorksWithDecimalsAndClosingBrackets() {
+        val text = "增长率为 3.5%。2026 年见！（结束。）"
+        assertEquals(listOf("增长率为 3.5%。", "2026 年见！", "（结束。）"),
+            sentenceRanges(text).map { text.substring(it) })
+    }
     @Test fun tapInSecondSentenceUsesItsFirstWordNotTheContainingWhisperBlock() {
         val cues = sentenceCues(spoken)
         assertEquals(13_000L, sentenceAt(cues, spoken.text.indexOf("left"))?.audioStartMs)

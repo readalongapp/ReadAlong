@@ -28,6 +28,8 @@ fun sentenceSeekStart(cue: SentenceCue, sources: Collection<TranscriptSegment>):
 
 private val sentenceWords = Regex("[\\p{L}\\p{N}]+(?:['’][\\p{L}\\p{N}]+)*")
 private val abbreviations = setOf("mr", "mrs", "ms", "dr", "prof", "sr", "jr", "st", "vs", "etc", "e.g", "i.e")
+/** Punctuation that may close a sentence end (Latin or CJK closing quotes and brackets). */
+private const val sentenceClosers = ".!?\"'”’)]}」』）】》〉〕｝"
 private fun wordKey(value: String) = value.filter { it.isLetterOrDigit() }.lowercase(Locale.ROOT)
 
 /** Character ranges only; publisher text, punctuation and whitespace are never rewritten. */
@@ -52,9 +54,16 @@ fun sentenceRanges(text: String): List<IntRange> {
                 i > 0 && text[i - 1].isDigit() && text.getOrNull(i + 1)?.isDigit() == true)
             if (!abbreviation) {
                 var end = i + 1
-                while (end < text.length && text[end] in ".!?\"'”’)]}") end++
+                while (end < text.length && text[end] in sentenceClosers) end++
                 if (end == text.length || text[end].isWhitespace()) { finish(end); i = end - 1 }
             }
+        }
+        else if (c in "。！？") {
+            // CJK sentences end at the punctuation itself; a following space is not required.
+            var end = i + 1
+            while (end < text.length && (text[end] in sentenceClosers || text[end] in "。！？")) end++
+            finish(end)
+            i = end - 1
         }
         i++
     }
