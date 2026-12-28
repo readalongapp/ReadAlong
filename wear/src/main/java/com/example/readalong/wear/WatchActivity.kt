@@ -8,8 +8,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -37,12 +35,8 @@ import androidx.wear.compose.navigation.SwipeDismissableNavHost
 import androidx.wear.compose.navigation.composable
 import androidx.wear.compose.navigation.rememberSwipeDismissableNavController
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 
-/**
- * The ReadAlong watch app: now playing with a progress ring, the chapter list, speed and sleep timer,
- * and the Started books one swipe to the left. It controls the phone's player; the bezel sets the volume.
- */
+/** Choose a book, then control the phone's player. Swipe back to choose another book. */
 class WatchActivity : ComponentActivity() {
     private lateinit var phone: Phone
 
@@ -66,12 +60,13 @@ private fun WatchApp(phone: Phone) {
     MaterialTheme(colors = Colors(primary = accent, onPrimary = background, surface = background.copy(alpha = .6f).compositeOverBlack(), background = Color.Black)) {
         SwipeDismissableNavHost(nav, startDestination = "home") {
             composable("home") {
-                val pager = rememberPagerState { 2 }
-                val scope = rememberCoroutineScope()
-                HorizontalPager(pager, Modifier.fillMaxSize()) { page ->
-                    if (page == 0) NowPlaying(state, phone, onChapters = { nav.navigate("chapters") }, onSpeed = { nav.navigate("speed") }, onSleep = { nav.navigate("sleep") })
-                    else Library(state) { id -> phone.send("book", id); scope.launch { pager.animateScrollToPage(0) } }
+                Library(state) { id ->
+                    if (id != state.bookId) phone.send("book", id)
+                    nav.navigate("player") { launchSingleTop = true }
                 }
+            }
+            composable("player") {
+                NowPlaying(state, phone, onChapters = { nav.navigate("chapters") }, onSpeed = { nav.navigate("speed") }, onSleep = { nav.navigate("sleep") })
             }
             composable("chapters") { Chapters(state) { index -> phone.send("chapter", index.toString()); nav.popBackStack() } }
             composable("speed") { Choices("Speed", SpeedChoices.map { speedLabel(it) to it.toString() }, selected = speedLabel(state.speed)) { phone.send("speed", it); nav.popBackStack() } }
@@ -150,9 +145,15 @@ private fun NowPlaying(state: PhoneState, phone: Phone, onChapters: () -> Unit, 
 private fun Library(state: PhoneState, onBook: (String) -> Unit) {
     val list = rememberScalingLazyListState()
     ScalingLazyColumn(Modifier.fillMaxSize(), state = list) {
-        item { ListHeader { Text("Started") } }
-        if (state.started.isEmpty()) item { Text("Books you start show here.", textAlign = TextAlign.Center, color = Color.White.copy(alpha = .7f)) }
-        items(state.started) { (id, title) ->
+        item { ListHeader { Text("Audiobooks") } }
+        if (state.books.isEmpty()) item {
+            Text(
+                if (state.connected) "Add an audiobook in ReadAlong on your phone."
+                else "Open ReadAlong on your phone.",
+                modifier = Modifier.padding(horizontal = 16.dp), textAlign = TextAlign.Center
+            )
+        }
+        items(state.books, key = { it.first }) { (id, title) ->
             Chip(onClick = { onBook(id) }, label = { Text(title, maxLines = 2, overflow = TextOverflow.Ellipsis) }, modifier = Modifier.fillMaxWidth(),
                 colors = if (id == state.bookId) ChipDefaults.primaryChipColors() else ChipDefaults.secondaryChipColors())
         }

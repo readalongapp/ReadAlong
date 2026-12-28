@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import com.google.android.gms.tasks.Tasks
+import com.google.android.gms.wearable.Asset
 import com.google.android.gms.wearable.DataClient
 import com.google.android.gms.wearable.DataEvent
 import com.google.android.gms.wearable.DataEventBuffer
@@ -14,6 +15,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /** What the phone's player is doing, as the phone last sent it. */
@@ -33,7 +35,7 @@ data class PhoneState(
     val chapterStarts: List<Long> = emptyList(),
     val background: Int = 0xFF182A3B.toInt(),
     val accent: Int = 0xFFB9D3EA.toInt(),
-    val started: List<Pair<String, String>> = emptyList(),
+    val books: List<Pair<String, String>> = emptyList(),
     val cover: Bitmap? = null,
     val connected: Boolean = false,
 ) {
@@ -66,20 +68,36 @@ class Phone(private val context: Context, private val scope: CoroutineScope) : D
         changed.lastOrNull()?.let { map -> scope.launch(Dispatchers.IO) { read(map) } }
     }
 
+    @Volatile private var cachedLibrary: Pair<String, List<Pair<String, String>>>? = null
+
+    private fun library(asset: Asset): List<Pair<String, String>> {
+        val digest = asset.digest
+        cachedLibrary?.takeIf { it.first == digest }?.let { return it.second }
+        val catalog = Tasks.await(Wearable.getDataClient(context).getFdForAsset(asset)).inputStream.use {
+            DataMap.fromByteArray(it.readBytes())
+        }
+        val books = catalog.getStringArray("ids")!!.zip(catalog.getStringArray("titles")!!)
+        if (digest != null) cachedLibrary = digest to books
+        return books
+    }
+
     private fun read(map: DataMap) {
         val cover = map.getAsset("cover")?.let { asset ->
             runCatching { Tasks.await(Wearable.getDataClient(context).getFdForAsset(asset)).inputStream.use { BitmapFactory.decodeStream(it) } }.getOrNull()
         }
-        val ids = map.getStringArray("startedIds")?.toList().orEmpty()
-        val titles = map.getStringArray("startedTitles")?.toList().orEmpty()
-        mutable.value = PhoneState(
+        val books = map.getAsset("library")?.let { runCatching { library(it) }.getOrNull() }
+            ?: map.getStringArray("startedIds").orEmpty().zip(map.getStringArray("startedTitles").orEmpty())
+        val current = map.getString("bookId", "") to map.getString("title", "")
+        val next = PhoneState(
             stamp = map.getLong("stamp"), bookId = map.getString("bookId", ""), title = map.getString("title", ""), author = map.getString("author", ""),
             positionMs = map.getLong("positionMs"), durationMs = map.getLong("durationMs"), playing = map.getBoolean("playing"),
             speed = map.getFloat("speed", 1f), sleepEndsAt = map.getLong("sleepEndsAt"), sleepAtChapterEnd = map.getBoolean("sleepAtChapterEnd"),
             chapterIndex = map.getInt("chapterIndex"), chapters = map.getStringArray("chapters")?.toList().orEmpty(),
             chapterStarts = map.getLongArray("chapterStarts")?.toList().orEmpty(),
             background = map.getInt("background", 0xFF182A3B.toInt()), accent = map.getInt("accent", 0xFFB9D3EA.toInt()),
-            started = ids.zip(titles), cover = cover, connected = true)
+            books = currentFirst(current, books), cover = cover, connected = true)
+        // A slower asset read must not undo a newer book selection.
+        mutable.update { if (it.stamp > next.stamp) it else next }
     }
 
     /** Sends a button to the phone: toggle, back, forward, speed, sleep, chapter, book, volume or hello. */
@@ -98,3 +116,7 @@ class Phone(private val context: Context, private val scope: CoroutineScope) : D
         const val PATH_COMMAND = "/readalong/command/"
     }
 }
+
+internal fun currentFirst(current: Pair<String, String>, books: List<Pair<String, String>>): List<Pair<String, String>> =
+    if (current.first.isBlank() || current.second.isBlank()) books
+    else listOf(current) + books.filterNot { it.first == current.first }

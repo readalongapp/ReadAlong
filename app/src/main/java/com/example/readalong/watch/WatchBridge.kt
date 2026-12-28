@@ -8,6 +8,7 @@ import com.example.readalong.domain.model.Book
 import com.example.readalong.domain.model.LibrarySection
 import com.google.android.gms.tasks.Tasks
 import com.google.android.gms.wearable.Asset
+import com.google.android.gms.wearable.DataMap
 import com.google.android.gms.wearable.MessageEvent
 import com.google.android.gms.wearable.PutDataMapRequest
 import com.google.android.gms.wearable.Wearable
@@ -27,8 +28,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * The watch app's view of the phone's player, sent over the Wearable data layer as one data item
- * ([PATH_STATE]): book, chapter, position, speed, sleep timer, colours, cover, chapters and the Started
- * books. The watch sends buttons back as messages (see [WatchListenerService]).
+ * ([PATH_STATE]): book, chapter, position, speed, sleep timer, colours, cover, chapters and the library.
+ * The watch sends buttons back as messages (see [WatchListenerService]).
  */
 object WatchBridge {
     const val PATH_STATE = "/readalong/state"
@@ -59,7 +60,8 @@ object WatchBridge {
         val state = app.playbackStore.state.value
         val settings = app.appPreferences.preferences.first()
         val books = app.database.bookDao().observeBooks().first().map { it.toBook() }
-        val book = books.firstOrNull { it.id == (state.bookId ?: app.database.bookDao().metadata("current_book")) }
+        val currentId = state.bookId ?: app.database.bookDao().metadata("current_book")
+        val book = books.firstOrNull { it.id == currentId }
         val live = book != null && state.bookId == book.id
         val palette = book?.let { com.example.readalong.ui.components.coverPaletteFor(app, it, settings.alwaysBasicColor, settings.basicColor) }
             ?: com.example.readalong.ui.theme.basicPalette(settings.basicColor)
@@ -80,7 +82,15 @@ object WatchBridge {
             putLongArray("chapterStarts", if (live) state.chapters.map { it.startMs }.toLongArray() else LongArray(0))
             putInt("background", palette.background.toArgb())
             putInt("accent", palette.accent.toArgb())
-            val started = books.filter { it.section == LibrarySection.CURRENT && !it.isDemo }.sortedByDescending { it.lastPlayedAt ?: 0L }.take(12)
+            // Keep large libraries outside the data item's 100 KB limit.
+            val library = watchLibrary(books)
+            val catalog = DataMap().apply {
+                putStringArray("ids", library.map { it.id }.toTypedArray())
+                putStringArray("titles", library.map { it.title }.toTypedArray())
+            }
+            putAsset("library", Asset.createFromBytes(catalog.toByteArray()))
+            // Older watches still read the Started shelf.
+            val started = library.filter { it.section == LibrarySection.CURRENT }.take(12)
             putStringArray("startedIds", started.map { it.id }.toTypedArray())
             putStringArray("startedTitles", started.map { it.title }.toTypedArray())
             cover(app, book)?.let { putAsset("cover", it) }
@@ -133,3 +143,7 @@ class WatchListenerService : WearableListenerService() {
         runBlocking { withTimeoutOrNull(9_000) { WatchBridge.handle(app, event.path.removePrefix(WatchBridge.PATH_COMMAND), String(event.data)) } }
     }
 }
+
+internal fun watchLibrary(books: List<Book>): List<Book> =
+    books.filterNot { it.isDemo }
+        .sortedWith(compareBy<Book> { it.section }.thenByDescending { it.lastPlayedAt ?: 0L }.thenBy { it.title.lowercase() })
