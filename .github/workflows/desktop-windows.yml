@@ -43,6 +43,7 @@ jobs:
       - name: Screenshots
         run: |
           set -o pipefail
+          sudo apt-get update -q > /dev/null
           sudo apt-get install -y -q espeak-ng > /dev/null
           ./gradlew -p desktop-app --console=plain run --args="--screenshots $PWD/ci-results/screenshots" 2>&1 | tee ci-results/screenshots.log
       - name: Keep the results
