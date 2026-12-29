@@ -4,6 +4,7 @@ import android.content.Context
 import android.media.AudioManager
 import androidx.compose.ui.graphics.toArgb
 import com.example.readalong.ReadAlongApplication
+import com.example.readalong.playback.mediaOutputs
 import com.example.readalong.domain.model.Book
 import com.example.readalong.domain.model.LibrarySection
 import com.google.android.gms.tasks.Task
@@ -70,6 +71,7 @@ object WatchBridge {
         val request = PutDataMapRequest.create(PATH_STATE)
         request.dataMap.apply {
             putBoolean("thumbnails", true)
+            putBoolean("audioOutputs", true)
             putLong("stamp", System.currentTimeMillis())
             putString("bookId", book?.id.orEmpty())
             putString("title", book?.title.orEmpty())
@@ -122,6 +124,7 @@ object WatchBridge {
             return withTimeoutOrNull(6_000) { playback.state.first { it.bookId == target && !it.isLoading } } != null
         }
         when (command) {
+            "pause" -> withContext(Dispatchers.Main) { playback.pause() }
             "toggle" -> if (ready()) withContext(Dispatchers.Main) { if (playback.state.value.isPlaying) playback.pause() else playback.play() }
             "back" -> if (ready()) withContext(Dispatchers.Main) { playback.skip(-settings.playerBack * 1000L) }
             "forward" -> if (ready()) withContext(Dispatchers.Main) { playback.skip(settings.playerForward * 1000L) }
@@ -141,11 +144,27 @@ object WatchBridge {
 class WatchListenerService : WearableListenerService() {
     // Resolve the ID locally. The watch never provides a file path or receives audio.
     override fun onRequest(nodeId: String, path: String, data: ByteArray): Task<ByteArray> {
-        if (path != "/readalong/thumbnail" || data.isEmpty()) return Tasks.forResult(ByteArray(0))
+        if (path == "/readalong/outputs") {
+            val outputs = mediaOutputs()
+            return Tasks.forResult(DataMap().apply {
+                putStringArray("names", outputs.map { it.second }.toTypedArray())
+                putStringArray("ids", outputs.map { it.first.id.toString() }.toTypedArray())
+            }.toByteArray())
+        }
+        if (path !in listOf("/readalong/playOn", "/readalong/thumbnail") || data.isEmpty())
+            return Tasks.forResult(ByteArray(0))
         val app = application as ReadAlongApplication
         val result = TaskCompletionSource<ByteArray>()
         app.applicationScope.launch(Dispatchers.IO) {
             try {
+                if (path == "/readalong/playOn") {
+                    val args = DataMap.fromByteArray(data)
+                    val id = args.getString("bookId", "")
+                    val played = id.isNotBlank() && app.playback.playOnOutput(id, args.getInt("output", -1))
+                    result.setResult(byteArrayOf(if (played) 1 else 0))
+                    WatchBridge.send(app)
+                    return@launch
+                }
                 val uri = app.database.bookDao().findBook(data.decodeToString())?.coverUri
                 val bitmap = uri?.let { com.example.readalong.ui.widget.Widgets.loadCover(app, it, 144) }
                 val bytes = java.io.ByteArrayOutputStream().use { out ->

@@ -10,6 +10,7 @@ import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -57,16 +58,29 @@ private fun WatchApp(phone: Phone) {
     val accent = Color(state.accent)
     val background = Color(state.background)
     val nav = rememberSwipeDismissableNavController()
+    var target by rememberSaveable { mutableStateOf("") }
+    fun chooseOutput(book: String) {
+        target = book
+        nav.navigate("output") { launchSingleTop = true }
+    }
     MaterialTheme(colors = Colors(primary = accent, onPrimary = background, surface = background.copy(alpha = .6f).compositeOverBlack(), background = Color.Black)) {
         SwipeDismissableNavHost(nav, startDestination = "home") {
             composable("home") {
                 Library(state, phone) { id ->
-                    if (id != state.bookId) phone.send("book", id)
-                    nav.navigate("player") { launchSingleTop = true }
+                    if (id == state.bookId && state.playing) nav.navigate("player")
+                    else chooseOutput(id)
+                }
+            }
+            composable("output") {
+                OutputPicker(phone, state.audioNode, target) {
+                    nav.navigate("player") {
+                        popUpTo("home")
+                        launchSingleTop = true
+                    }
                 }
             }
             composable("player") {
-                NowPlaying(state, phone, onChapters = { nav.navigate("chapters") }, onSpeed = { nav.navigate("speed") }, onSleep = { nav.navigate("sleep") })
+                NowPlaying(state, phone, onPlay = { chooseOutput(state.bookId) }, onChapters = { nav.navigate("chapters") }, onSpeed = { nav.navigate("speed") }, onSleep = { nav.navigate("sleep") })
             }
             composable("chapters") { Chapters(state) { index -> phone.send("chapter", index.toString()); nav.popBackStack() } }
             composable("speed") { Choices("Speed", SpeedChoices.map { speedLabel(it) to it.toString() }, selected = speedLabel(state.speed)) { phone.send("speed", it); nav.popBackStack() } }
@@ -91,7 +105,7 @@ private fun clock(ms: Long): String {
 }
 
 @Composable
-private fun NowPlaying(state: PhoneState, phone: Phone, onChapters: () -> Unit, onSpeed: () -> Unit, onSleep: () -> Unit) {
+private fun NowPlaying(state: PhoneState, phone: Phone, onPlay: () -> Unit, onChapters: () -> Unit, onSpeed: () -> Unit, onSleep: () -> Unit) {
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(state.playing) { while (true) { now = System.currentTimeMillis(); delay(1_000) } }
     val position = state.positionAt(now)
@@ -123,7 +137,7 @@ private fun NowPlaying(state: PhoneState, phone: Phone, onChapters: () -> Unit, 
                 Button(onClick = { phone.send("back") }, Modifier.size(ButtonDefaults.SmallButtonSize), colors = ButtonDefaults.secondaryButtonColors()) {
                     Icon(painterResource(R.drawable.ic_rewind), "Rewind", Modifier.size(18.dp))
                 }
-                Button(onClick = { phone.send("toggle") }, Modifier.size(ButtonDefaults.LargeButtonSize)) {
+                Button(onClick = { if (state.playing) phone.send(if (state.audioNode == null) "toggle" else "pause") else onPlay() }, Modifier.size(ButtonDefaults.LargeButtonSize)) {
                     Icon(painterResource(if (state.playing) R.drawable.ic_pause else R.drawable.ic_play), if (state.playing) "Pause" else "Play", Modifier.size(26.dp))
                 }
                 Button(onClick = { phone.send("forward") }, Modifier.size(ButtonDefaults.SmallButtonSize), colors = ButtonDefaults.secondaryButtonColors()) {

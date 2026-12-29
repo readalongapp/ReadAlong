@@ -49,6 +49,16 @@ class PlaybackCoordinator(context: Context, repository: BookRepository, private 
             database.bookDao().putMetadata(com.example.readalong.data.local.LibraryMetadataEntity("current_book", book.id))
         }
     } }
+    suspend fun playOnOutput(bookId: String, output: Int) = withContext(Dispatchers.Main.immediate) {
+        selectLock.withLock {
+            val result = connection.command(PLAY_ON_OUTPUT, Bundle().apply {
+                putString("bookId", bookId)
+                putInt("output", output)
+            })
+            result.resultCode == SessionResult.RESULT_SUCCESS
+        }
+    }
+
     override fun pause() = if (selectedDemo.value) demo.pause() else run { connection.controller().pause() }
     override fun play() = if (selectedDemo.value) { if (!demo.state.value.isPlaying) demo.toggle(); Unit } else run { connection.controller().play() }
     /**

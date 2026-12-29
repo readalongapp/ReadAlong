@@ -41,6 +41,7 @@ data class PhoneState(
     val background: Int = 0xFF182A3B.toInt(),
     val accent: Int = 0xFFB9D3EA.toInt(),
     val books: List<Pair<String, String>> = emptyList(),
+    val audioNode: String? = null,
     val thumbnailNode: String? = null,
     val cover: Bitmap? = null,
     val connected: Boolean = false,
@@ -122,10 +123,29 @@ class Phone(private val context: Context, private val scope: CoroutineScope) : D
             chapterIndex = map.getInt("chapterIndex"), chapters = map.getStringArray("chapters")?.toList().orEmpty(),
             chapterStarts = map.getLongArray("chapterStarts")?.toList().orEmpty(),
             background = map.getInt("background", 0xFF182A3B.toInt()), accent = map.getInt("accent", 0xFFB9D3EA.toInt()),
+            audioNode = item.uri.host.takeIf { map.getBoolean("audioOutputs") },
             thumbnailNode = item.uri.host.takeIf { map.getBoolean("thumbnails") },
             books = currentFirst(current, books), cover = cover, connected = true)
         // A slower asset read must not undo a newer book selection.
         mutable.update { if (it.stamp > next.stamp) it else next }
+    }
+
+    private suspend fun request(node: String, path: String, data: ByteArray) = withContext(Dispatchers.IO) {
+        val task = Wearable.getMessageClient(context).sendRequest(node, "/readalong/$path", data)
+        Tasks.await(task, 12, TimeUnit.SECONDS)
+    }
+
+    suspend fun outputs(node: String): List<Pair<String, String>> {
+        val map = DataMap.fromByteArray(request(node, "outputs", ByteArray(0)))
+        return map.getStringArray("names").orEmpty().zip(map.getStringArray("ids").orEmpty())
+    }
+
+    suspend fun playOn(node: String, book: String, output: String): Boolean {
+        val args = DataMap().apply {
+            putString("bookId", book)
+            putInt("output", output.toInt())
+        }
+        return request(node, "playOn", args.toByteArray()).singleOrNull()?.toInt() == 1
     }
 
     /** Sends a button to the phone: toggle, back, forward, speed, sleep, chapter, book, volume or hello. */

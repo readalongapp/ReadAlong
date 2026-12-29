@@ -63,6 +63,7 @@ class AudiobookService : MediaLibraryService() {
     private var sleepChapter: PlaybackChapter? = null
     private var error: String? = null
     private var loadingBook = false
+    private val watchAudio = WatchAudio { player }
 
     override fun onCreate() {
         super.onCreate()
@@ -70,7 +71,7 @@ class AudiobookService : MediaLibraryService() {
             .setRenderersFactory(object : androidx.media3.exoplayer.DefaultRenderersFactory(this) {
                 // The equalizer, noise reduction and volume boost run before skip silence and speed.
                 override fun buildAudioSink(context: android.content.Context, enableFloatOutput: Boolean, enableAudioOutputPlaybackParams: Boolean) =
-                    androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(context).setEnableFloatOutput(enableFloatOutput)
+                    androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(context).setAudioTrackProvider(watchAudio.provider).setEnableFloatOutput(enableFloatOutput)
                         .setEnableAudioOutputPlaybackParameters(enableAudioOutputPlaybackParams).setAudioProcessors(arrayOf(soundProcessor)).build()
             })
             .setMediaSourceFactory(androidx.media3.exoplayer.source.DefaultMediaSourceFactory(this, com.example.readalong.data.audio.AudiobookExtractorsFactory(this)))
@@ -96,7 +97,7 @@ class AudiobookService : MediaLibraryService() {
                 }
                 override fun onPlaybackParametersChanged(playbackParameters: PlaybackParameters) { session?.setMediaButtonPreferences(buttons()) }
                 override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
-                    if (!playWhenReady) { pausedAt = android.os.SystemClock.elapsedRealtime(); return }
+                    if (!playWhenReady) { if (!watchAudio.switching) watchAudio.clear(); pausedAt = android.os.SystemClock.elapsedRealtime(); return }
                     val since = pausedAt ?: return
                     pausedAt = null
                     if (!loadingBook) scope.launch { rewindOnResume(android.os.SystemClock.elapsedRealtime() - since) }
@@ -128,7 +129,7 @@ class AudiobookService : MediaLibraryService() {
                 val commands = MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS.buildUpon()
                 // Speed and next chapter are buttons in the car and the media notification.
                 listOf(CYCLE_SPEED, NEXT_CHAPTER).forEach { commands.add(SessionCommand(it, Bundle.EMPTY)) }
-                if (controller.packageName == packageName) listOf(SELECT_BOOK, SEEK_BOOK, SEEK_CHAPTER, SLEEP_TIMER, CLEAR_BOOK).forEach { commands.add(SessionCommand(it, Bundle.EMPTY)) }
+                if (controller.packageName == packageName) listOf(PLAY_ON_OUTPUT, SELECT_BOOK, SEEK_BOOK, SEEK_CHAPTER, SLEEP_TIMER, CLEAR_BOOK).forEach { commands.add(SessionCommand(it, Bundle.EMPTY)) }
                 return MediaSession.ConnectionResult.AcceptedResultBuilder(session).setAvailableSessionCommands(commands.build()).build()
             }
             override fun onGetLibraryRoot(session: MediaLibraryService.MediaLibrarySession, browser: MediaSession.ControllerInfo, params: MediaLibraryService.LibraryParams?) =
@@ -173,6 +174,26 @@ class AudiobookService : MediaLibraryService() {
                                         bookId = null; files = emptyList(); embeddedChapters = emptyList(); clearEpubChapters()
                                         sleepEndsAt = null; sleepChapter = null; player.clearMediaItems()
                                         app.playbackStore.publish(PlaybackState())
+                                    }
+                                }
+                                PLAY_ON_OUTPUT -> {
+                                    val outputId = args.getInt("output", -1)
+                                    val id = requireNotNull(args.getString("bookId"))
+                                    val device = mediaOutputs().firstOrNull { it.first.id == outputId }?.first
+                                    if (device == null) {
+                                        result.set(SessionResult(SessionError.ERROR_BAD_VALUE))
+                                        return@launch
+                                    }
+                                    loadingBook = true
+                                    try {
+                                        loadBook(id)
+                                        if (mediaOutputs().none { it.first.id == outputId } || !watchAudio.start(device)) {
+                                            result.set(SessionResult(SessionError.ERROR_BAD_VALUE))
+                                            return@launch
+                                        }
+                                    } finally {
+                                        loadingBook = false
+                                        publish()
                                     }
                                 }
                                 SELECT_BOOK -> {
@@ -295,6 +316,7 @@ class AudiobookService : MediaLibraryService() {
 
     /** Volume eases down over the sleep timer's last 20 seconds; a shake (when on) starts the timer again. */
     private fun sleepFade() {
+        if (watchAudio.switching) return
         val remaining = sleepEndsAt?.let { it - System.currentTimeMillis() } ?: sleepChapter?.let { target ->
             val end = target.durationMs?.let { target.startMs + it }
             if (end == null || totalDuration <= 0) null else ((end - snapshot().positionMs) / player.playbackParameters.speed.coerceAtLeast(.1f)).toLong()
@@ -310,7 +332,7 @@ class AudiobookService : MediaLibraryService() {
         if (sleepEndsAt == null && sleepChapter == null) return
         if (sleepEndsAt != null && sleepMinutes > 0) sleepEndsAt = System.currentTimeMillis() + sleepMinutes * 60_000L
         // A chapter-end timer keeps its chapter; the shake still brings the volume back while it's fading.
-        player.volume = 1f
+        if (!watchAudio.switching) player.volume = 1f
         SleepShake.playResetSound(this, settings)
         publish()
     }
@@ -452,6 +474,7 @@ class AudiobookService : MediaLibraryService() {
         // Periodic saves and pause/discontinuity saves bound abrupt process-death loss to ~2 seconds.
         scope.cancel()
         shake?.stop(); shake = null
+        watchAudio.release()
         session?.release(); player.release(); session = null
         app.playbackStore.publish(app.playbackStore.state.value.copy(isPlaying = false, sleepEndsAt = null, sleepAtChapterEnd = false))
         super.onDestroy()
