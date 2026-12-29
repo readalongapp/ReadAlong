@@ -1,12 +1,14 @@
 package com.example.readalong.wear
 
 import android.os.Bundle
+import android.view.InputDevice
+import android.view.KeyEvent
+import android.view.MotionEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.*
@@ -15,11 +17,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.input.rotary.onRotaryScrollEvent
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextAlign
@@ -40,11 +39,52 @@ import kotlinx.coroutines.delay
 /** Choose a book, then control the phone's player. Swipe back to choose another book. */
 class WatchActivity : ComponentActivity() {
     private lateinit var phone: Phone
+    private val crown = Crown()
+    private var playerVisible: () -> Boolean = { false }
+    private var volumePanel by mutableStateOf(false)
+    private val consumedKeys = mutableSetOf<Int>()
+
+    private fun volume(step: Int) {
+        phone.send("volume", if (step > 0) "up" else "down")
+    }
+
+    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+        if (event.action == MotionEvent.ACTION_SCROLL && event.isFromSource(InputDevice.SOURCE_ROTARY_ENCODER)
+            && playerVisible() && phone.state.value.bookId.isNotBlank()) {
+            val step = crown.step(event.getAxisValue(MotionEvent.AXIS_SCROLL), event.eventTime)
+            if (step != 0) volume(step)
+            return true
+        }
+        return super.dispatchGenericMotionEvent(event)
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val key = event.keyCode
+        if (event.action == KeyEvent.ACTION_UP && consumedKeys.remove(key)) return true
+        if (event.action == KeyEvent.ACTION_DOWN && playerVisible() && phone.state.value.bookId.isNotBlank()) {
+            when (key) {
+                KeyEvent.KEYCODE_VOLUME_UP -> volume(1)
+                KeyEvent.KEYCODE_VOLUME_DOWN -> volume(-1)
+                KeyEvent.KEYCODE_STEM_1 -> if (event.repeatCount == 0) volumePanel = !volumePanel
+                else -> return super.dispatchKeyEvent(event)
+            }
+            consumedKeys.add(key)
+            return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         phone = Phone(applicationContext, lifecycleScope)
-        setContent { WatchApp(phone) }
+        setContent {
+            val nav = rememberSwipeDismissableNavController()
+            DisposableEffect(nav) {
+                playerVisible = { nav.currentDestination?.route == "player" }
+                onDispose { playerVisible = { false } }
+            }
+            WatchApp(phone, nav, volumePanel) { volumePanel = false }
+        }
     }
     override fun onStart() { super.onStart(); phone.start() }
     override fun onStop() { phone.stop(); super.onStop() }
@@ -53,11 +93,10 @@ class WatchActivity : ComponentActivity() {
 private val SpeedChoices = listOf(.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 2.5f, 3f)
 
 @Composable
-private fun WatchApp(phone: Phone) {
+private fun WatchApp(phone: Phone, nav: androidx.navigation.NavHostController, volumePanel: Boolean, closeVolume: () -> Unit) {
     val state by phone.state.collectAsState()
     val accent = Color(state.accent)
     val background = Color(state.background)
-    val nav = rememberSwipeDismissableNavController()
     var target by rememberSaveable { mutableStateOf("") }
     fun chooseOutput(book: String) {
         target = book
@@ -80,7 +119,19 @@ private fun WatchApp(phone: Phone) {
                 }
             }
             composable("player") {
-                NowPlaying(state, phone, onPlay = { chooseOutput(state.bookId) }, onChapters = { nav.navigate("chapters") }, onSpeed = { nav.navigate("speed") }, onSleep = { nav.navigate("sleep") })
+                if (volumePanel) {
+                    androidx.activity.compose.BackHandler(onBack = closeVolume)
+                    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("Media volume")
+                        Spacer(Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Button(onClick = { phone.send("volume", "down") }) { Text("−", fontSize = 24.sp) }
+                            Button(onClick = { phone.send("volume", "up") }) { Text("+", fontSize = 24.sp) }
+                        }
+                        CompactChip(onClick = closeVolume, label = { Text("Done") })
+                    }
+                    DisposableEffect(Unit) { onDispose { closeVolume() } }
+                } else NowPlaying(state, phone, onPlay = { chooseOutput(state.bookId) }, onChapters = { nav.navigate("chapters") }, onSpeed = { nav.navigate("speed") }, onSleep = { nav.navigate("sleep") })
             }
             composable("chapters") { Chapters(state) { index -> phone.send("chapter", index.toString()); nav.popBackStack() } }
             composable("speed") { Choices("Speed", SpeedChoices.map { speedLabel(it) to it.toString() }, selected = speedLabel(state.speed)) { phone.send("speed", it); nav.popBackStack() } }
@@ -109,16 +160,7 @@ private fun NowPlaying(state: PhoneState, phone: Phone, onPlay: () -> Unit, onCh
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(state.playing) { while (true) { now = System.currentTimeMillis(); delay(1_000) } }
     val position = state.positionAt(now)
-    val focus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { focus.requestFocus() }
-    // The bezel (or crown) turns the phone's volume up and down, one step per notch.
-    var turned by remember { mutableFloatStateOf(0f) }
-    Box(Modifier.fillMaxSize().background(Color(state.background))
-        .onRotaryScrollEvent { event ->
-            turned += event.verticalScrollPixels
-            if (kotlin.math.abs(turned) > 48f) { phone.send("volume", if (turned > 0) "up" else "down"); turned = 0f }
-            true
-        }.focusRequester(focus).focusable(), contentAlignment = Alignment.Center) {
+    Box(Modifier.fillMaxSize().background(Color(state.background)), contentAlignment = Alignment.Center) {
         state.cover?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize().alpha(.22f), contentScale = ContentScale.Crop) }
         CircularProgressIndicator(progress = if (state.durationMs > 0) position.toFloat() / state.durationMs else 0f, Modifier.fillMaxSize().padding(3.dp),
             indicatorColor = Color(state.accent), trackColor = Color.White.copy(alpha = .15f), strokeWidth = 5.dp)
