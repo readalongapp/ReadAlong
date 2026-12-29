@@ -60,7 +60,7 @@ private fun WatchApp(phone: Phone) {
     MaterialTheme(colors = Colors(primary = accent, onPrimary = background, surface = background.copy(alpha = .6f).compositeOverBlack(), background = Color.Black)) {
         SwipeDismissableNavHost(nav, startDestination = "home") {
             composable("home") {
-                Library(state) { id ->
+                Library(state, phone) { id ->
                     if (id != state.bookId) phone.send("book", id)
                     nav.navigate("player") { launchSingleTop = true }
                 }
@@ -137,25 +137,6 @@ private fun NowPlaying(state: PhoneState, phone: Phone, onChapters: () -> Unit, 
                 CompactChip(onClick = onSleep, label = { Text(when { state.sleepAtChapterEnd -> "Ch end"; sleepLeft != null -> "${(sleepLeft + 59_999) / 60_000}m"; else -> "Sleep" }) },
                     colors = ChipDefaults.secondaryChipColors())
             }
-        }
-    }
-}
-
-@Composable
-private fun Library(state: PhoneState, onBook: (String) -> Unit) {
-    val list = rememberScalingLazyListState()
-    ScalingLazyColumn(Modifier.fillMaxSize(), state = list) {
-        item { ListHeader { Text("Audiobooks") } }
-        if (state.books.isEmpty()) item {
-            Text(
-                if (state.connected) "Add an audiobook in ReadAlong on your phone."
-                else "Open ReadAlong on your phone.",
-                modifier = Modifier.padding(horizontal = 16.dp), textAlign = TextAlign.Center
-            )
-        }
-        items(state.books, key = { it.first }) { (id, title) ->
-            Chip(onClick = { onBook(id) }, label = { Text(title, maxLines = 2, overflow = TextOverflow.Ellipsis) }, modifier = Modifier.fillMaxWidth(),
-                colors = if (id == state.bookId) ChipDefaults.primaryChipColors() else ChipDefaults.secondaryChipColors())
         }
     }
 }

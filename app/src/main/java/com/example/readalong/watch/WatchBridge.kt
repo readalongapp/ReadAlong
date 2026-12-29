@@ -6,6 +6,8 @@ import androidx.compose.ui.graphics.toArgb
 import com.example.readalong.ReadAlongApplication
 import com.example.readalong.domain.model.Book
 import com.example.readalong.domain.model.LibrarySection
+import com.google.android.gms.tasks.Task
+import com.google.android.gms.tasks.TaskCompletionSource
 import com.google.android.gms.tasks.Tasks
 import com.google.android.gms.wearable.Asset
 import com.google.android.gms.wearable.DataMap
@@ -67,6 +69,7 @@ object WatchBridge {
             ?: com.example.readalong.ui.theme.basicPalette(settings.basicColor)
         val request = PutDataMapRequest.create(PATH_STATE)
         request.dataMap.apply {
+            putBoolean("thumbnails", true)
             putLong("stamp", System.currentTimeMillis())
             putString("bookId", book?.id.orEmpty())
             putString("title", book?.title.orEmpty())
@@ -136,6 +139,28 @@ object WatchBridge {
 
 /** Receives the watch's buttons, and a "hello" when the watch app opens so it gets the state at once. */
 class WatchListenerService : WearableListenerService() {
+    // Resolve the ID locally. The watch never provides a file path or receives audio.
+    override fun onRequest(nodeId: String, path: String, data: ByteArray): Task<ByteArray> {
+        if (path != "/readalong/thumbnail" || data.isEmpty()) return Tasks.forResult(ByteArray(0))
+        val app = application as ReadAlongApplication
+        val result = TaskCompletionSource<ByteArray>()
+        app.applicationScope.launch(Dispatchers.IO) {
+            try {
+                val uri = app.database.bookDao().findBook(data.decodeToString())?.coverUri
+                val bitmap = uri?.let { com.example.readalong.ui.widget.Widgets.loadCover(app, it, 144) }
+                val bytes = java.io.ByteArrayOutputStream().use { out ->
+                    bitmap?.compress(android.graphics.Bitmap.CompressFormat.JPEG, 82, out)
+                    out.toByteArray()
+                }
+                result.setResult(bytes)
+            } catch (e: Exception) {
+                result.setException(e)
+                if (e is CancellationException) throw e
+            }
+        }
+        return result.task
+    }
+
     override fun onMessageReceived(event: MessageEvent) {
         if (!event.path.startsWith(WatchBridge.PATH_COMMAND)) return
         val app = application as? ReadAlongApplication ?: return

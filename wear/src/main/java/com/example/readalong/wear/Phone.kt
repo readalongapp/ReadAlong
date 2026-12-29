@@ -3,6 +3,8 @@ package com.example.readalong.wear
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.util.LruCache
+import java.util.concurrent.TimeUnit
 import com.google.android.gms.tasks.Tasks
 import com.google.android.gms.wearable.Asset
 import com.google.android.gms.wearable.DataClient
@@ -17,6 +19,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 
 /** What the phone's player is doing, as the phone last sent it. */
 data class PhoneState(
@@ -36,6 +41,7 @@ data class PhoneState(
     val background: Int = 0xFF182A3B.toInt(),
     val accent: Int = 0xFFB9D3EA.toInt(),
     val books: List<Pair<String, String>> = emptyList(),
+    val thumbnailNode: String? = null,
     val cover: Bitmap? = null,
     val connected: Boolean = false,
 ) {
@@ -54,7 +60,7 @@ class Phone(private val context: Context, private val scope: CoroutineScope) : D
         scope.launch(Dispatchers.IO) {
             runCatching {
                 val items = Tasks.await(Wearable.getDataClient(context).dataItems)
-                try { items.firstOrNull { it.uri.path == PATH_STATE }?.let { read(DataMapItem.fromDataItem(it).dataMap) } } finally { items.release() }
+                try { items.firstOrNull { it.uri.path == PATH_STATE }?.let { read(DataMapItem.fromDataItem(it)) } } finally { items.release() }
             }
             send("hello")
         }
@@ -63,7 +69,7 @@ class Phone(private val context: Context, private val scope: CoroutineScope) : D
     fun stop() { Wearable.getDataClient(context).removeListener(this) }
 
     override fun onDataChanged(events: DataEventBuffer) {
-        val changed = events.filter { it.type == DataEvent.TYPE_CHANGED && it.dataItem.uri.path == PATH_STATE }.map { DataMapItem.fromDataItem(it.dataItem).dataMap }
+        val changed = events.filter { it.type == DataEvent.TYPE_CHANGED && it.dataItem.uri.path == PATH_STATE }.map { DataMapItem.fromDataItem(it.dataItem) }
         events.release()
         changed.lastOrNull()?.let { map -> scope.launch(Dispatchers.IO) { read(map) } }
     }
@@ -81,7 +87,28 @@ class Phone(private val context: Context, private val scope: CoroutineScope) : D
         return books
     }
 
-    private fun read(map: DataMap) {
+    // Up to 32 decoded 144px covers (~2.5 MiB). Limit concurrent requests during fast scrolling.
+    private val thumbnails = LruCache<Pair<String, String>, Bitmap>(32)
+    private val requests = Semaphore(3)
+
+    suspend fun thumbnail(node: String, id: String): Bitmap? = withContext(Dispatchers.IO) {
+        val key = node to id
+        thumbnails.get(key) ?: requests.withPermit {
+            thumbnails.get(key) ?: try {
+                val request = Wearable.getMessageClient(context)
+                    .sendRequest(node, "/readalong/thumbnail", id.encodeToByteArray())
+                val data = Tasks.await(request, 8, TimeUnit.SECONDS)
+                if (data.isEmpty()) null else BitmapFactory.decodeByteArray(data, 0, data.size)
+                    ?.also { thumbnails.put(key, it) }
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                null
+            }
+        }
+    }
+
+    private fun read(item: DataMapItem) {
+        val map = item.dataMap
         val cover = map.getAsset("cover")?.let { asset ->
             runCatching { Tasks.await(Wearable.getDataClient(context).getFdForAsset(asset)).inputStream.use { BitmapFactory.decodeStream(it) } }.getOrNull()
         }
@@ -95,6 +122,7 @@ class Phone(private val context: Context, private val scope: CoroutineScope) : D
             chapterIndex = map.getInt("chapterIndex"), chapters = map.getStringArray("chapters")?.toList().orEmpty(),
             chapterStarts = map.getLongArray("chapterStarts")?.toList().orEmpty(),
             background = map.getInt("background", 0xFF182A3B.toInt()), accent = map.getInt("accent", 0xFFB9D3EA.toInt()),
+            thumbnailNode = item.uri.host.takeIf { map.getBoolean("thumbnails") },
             books = currentFirst(current, books), cover = cover, connected = true)
         // A slower asset read must not undo a newer book selection.
         mutable.update { if (it.stamp > next.stamp) it else next }
